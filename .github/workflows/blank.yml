@@ -15,6 +15,7 @@ jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+
     container:
       image: barichello/godot-ci:4.3
 
@@ -22,47 +23,95 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Godot project
+      - name: Extract game project
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p extracted
           unzip -q FILE-13-2027-Source.zip -d extracted
-          PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
+
+          PROJECT_FILE=$(find extracted -type f -name project.godot -print -quit)
+
           if [ -z "$PROJECT_FILE" ]; then
-            echo "::error::project.godot was not found in FILE-13-2027-Source.zip"
+            echo "::error::project.godot not found"
             exit 1
           fi
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found project: $PROJECT_DIR"
 
-      - name: Locate and configure Android SDK
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Android SDK tools
         shell: bash
         run: |
           set -euo pipefail
-          SDKMANAGER="$(find / -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+
+          SDKMANAGER=$(find / -type f -name sdkmanager 2>/dev/null | head -n 1)
+
           if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager is missing from the build image"
+            echo "::error::sdkmanager not found"
             exit 1
           fi
-          SDK_ROOT="$(dirname "$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")")"
+
+          SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
+
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-33" \
+            "build-tools;33.0.2"
+
           test -d "$SDK_ROOT/build-tools/33.0.2"
           test -d "$SDK_ROOT/platforms/android-33"
 
-      - name: Configure Java and Godot Android settings
+      - name: Install Godot Android export templates
         shell: bash
         run: |
           set -euo pipefail
-          JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
-          test -x "$JAVA_HOME/bin/java"
+
+          mkdir -p /tmp/godot-templates
+
+          wget -q \
+            https://downloads.tuxfamily.org/godotengine/4.3/Godot_v4.3-stable_export_templates.tpz \
+            -O /tmp/godot-templates/templates.tpz
+
+          unzip -q /tmp/godot-templates/templates.tpz \
+            -d /tmp/godot-templates
+
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+
+          mkdir -p "$TEMPLATE_DIR"
+
+          cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR/"
+
+          test -f "$TEMPLATE_DIR/android_debug.apk"
+          test -f "$TEMPLATE_DIR/android_release.apk"
+
+      - name: Configure Godot Android settings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+
           KEYSTORE="$HOME/debug.keystore"
-          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+          keytool -genkeypair \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
           mkdir -p "$HOME/.config/godot"
+
           cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
@@ -78,7 +127,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p "$PROJECT_DIR/build"
+
           cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
 
@@ -110,16 +161,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          godot --headless --editor --path "$PROJECT_DIR" --quit
+
+          godot --headless --editor \
+            --path "$PROJECT_DIR" \
+            --quit
 
       - name: Export Android APK
         shell: bash
         run: |
           set -euo pipefail
-          godot --headless --verbose --path "$PROJECT_DIR" --export-debug "Android" "$PROJECT_DIR/build/FILE-13-2027.apk"
+
+          godot --headless --verbose \
+            --path "$PROJECT_DIR" \
+            --export-debug "Android" \
+            "$PROJECT_DIR/build/FILE-13-2027.apk"
+
           test -s "$PROJECT_DIR/build/FILE-13-2027.apk"
 
-      - name: Upload APK artifact
+          echo "APK BUILD SUCCESSFUL"
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: FILE-13-2027-APK
