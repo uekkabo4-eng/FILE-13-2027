@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "FILE-13-2027-FIXED.zip"
+      - ".github/workflows/blank.yml"
 
 permissions:
   contents: read
@@ -13,41 +16,56 @@ jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
-    container:
-      image: barichello/godot-ci:4.3.0
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;23.2.8568313"
+
+      - name: Install Godot 4.3 and Android export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT_VERSION="4.3"
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          curl -fL "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          sudo install "$RUNNER_TEMP/godot/Godot_v4.3-stable_linux.x86_64" /usr/local/bin/godot
+          curl -fL "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" -o "$RUNNER_TEMP/godot/templates.tpz"
+          unzip -oq "$RUNNER_TEMP/godot/templates.tpz" -d "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          godot --version
 
       - name: Check and extract source ZIP
         shell: bash
         run: |
           set -euo pipefail
           ZIP_FILE="FILE-13-2027-FIXED.zip"
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: $ZIP_FILE is missing from the repository root."
-            ls -la
-            exit 1
-          fi
+          test -s "$ZIP_FILE" || { echo "ERROR: $ZIP_FILE is missing or empty"; ls -la; exit 1; }
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
           PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.godot was not found inside $ZIP_FILE"
-            find extracted -maxdepth 3 -type f | head -100
+            find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found Godot project at: $PROJECT_DIR"
-
-      - name: Verify Godot project
-        shell: bash
-        run: |
-          set -euo pipefail
-          godot --version
-          godot --headless --editor --path "$PROJECT_DIR" --quit
 
       - name: Configure Android export preset when missing
         shell: bash
@@ -89,6 +107,12 @@ jobs:
           EOF
           fi
           mkdir -p build
+
+      - name: Import and validate Godot project
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --headless --editor --path "$PROJECT_DIR" --quit
 
       - name: Export Android APK
         shell: bash
