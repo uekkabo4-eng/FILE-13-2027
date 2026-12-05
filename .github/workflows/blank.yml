@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - main
-      - android-build
 
 permissions:
   contents: read
@@ -27,7 +26,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p extracted
           unzip -q FILE-13-2027-Source.zip -d extracted
 
@@ -41,7 +39,7 @@ jobs:
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Install Android SDK tools
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -53,7 +51,7 @@ jobs:
             exit 1
           fi
 
-          SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
+          SDK_ROOT=$(cd "$(dirname "$SDKMANAGER")/../../.." && pwd)
 
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -68,30 +66,40 @@ jobs:
           test -d "$SDK_ROOT/build-tools/33.0.2"
           test -d "$SDK_ROOT/platforms/android-33"
 
-      - name: Install Godot Android export templates
+      - name: Download Godot export templates
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p /tmp/godot-templates
 
-          wget -q \
-            https://downloads.tuxfamily.org/godotengine/4.3/Godot_v4.3-stable_export_templates.tpz \
-            -O /tmp/godot-templates/templates.tpz
+          curl -fL --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" \
+            -o /tmp/godot-templates/templates.tpz
 
           unzip -q /tmp/godot-templates/templates.tpz \
             -d /tmp/godot-templates
+
+          TEMPLATE_SOURCE=$(find /tmp/godot-templates \
+            -type f -name android_debug.apk -print -quit)
+
+          if [ -z "$TEMPLATE_SOURCE" ]; then
+            echo "::error::Android export templates missing"
+            exit 1
+          fi
+
+          TEMPLATE_SOURCE_DIR=$(dirname "$TEMPLATE_SOURCE")
 
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
 
           mkdir -p "$TEMPLATE_DIR"
 
-          cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR/"
+          cp -a "$TEMPLATE_SOURCE_DIR/." "$TEMPLATE_DIR/"
 
-          test -f "$TEMPLATE_DIR/android_debug.apk"
-          test -f "$TEMPLATE_DIR/android_release.apk"
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
 
-      - name: Configure Godot Android settings
+      - name: Configure Android and Java
         shell: bash
         run: |
           set -euo pipefail
@@ -100,7 +108,7 @@ jobs:
 
           KEYSTORE="$HOME/debug.keystore"
 
-          keytool -genkeypair \
+          keytool -genkeypair -v \
             -keystore "$KEYSTORE" \
             -storepass android \
             -alias androiddebugkey \
