@@ -51,6 +51,22 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
 
+      - name: Enable Android ETC2 ASTC texture compression
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_FILE="$PROJECT_DIR/project.godot"
+          SETTING="textures/vram_compression/import_etc2_astc=true"
+          if ! grep -qF "$SETTING" "$PROJECT_FILE"; then
+            if grep -q '^\[rendering\]' "$PROJECT_FILE"; then
+              sed -i "/^\[rendering\]/a $SETTING" "$PROJECT_FILE"
+            else
+              printf '\n[rendering]\n%s\n' "$SETTING" >> "$PROJECT_FILE"
+            fi
+          fi
+          grep -qF "$SETTING" "$PROJECT_FILE"
+          echo "Android ETC2/ASTC texture compression is enabled."
+
       - name: Configure Godot Android SDK and signing
         shell: bash
         run: |
