@@ -1,0 +1,102 @@
+
+name: FILE-13-2027 Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android-build
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    container:
+      image: barichello/godot-ci:4.3.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract game project
+        shell: bash
+        run: |
+          set -e
+          mkdir -p extracted
+          unzip -q FILE-13-2027-Source.zip -d extracted
+
+          PROJECT_FILE=$(find extracted -name project.godot -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: project.godot not found in ZIP"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Configure Android export
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          mkdir -p build
+
+          if [ ! -f export_presets.cfg ]; then
+            cat > export_presets.cfg <<'EOF'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/FILE-13-2027.apk"
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          package/unique_name="org.godotengine.file13"
+          package/name="FILE 13"
+          package/signed=true
+          EOF
+          fi
+
+      - name: Import Godot project
+        shell: bash
+        run: |
+          godot --headless --editor --path "$PROJECT_DIR" --quit
+
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+          godot --headless --verbose \
+            --path . \
+            --export-debug "Android" \
+            build/FILE-13-2027.apk
+
+          test -s build/FILE-13-2027.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FILE-13-2027-APK
+          path: ${{ env.PROJECT_DIR }}/build/FILE-13-2027.apk
+          if-no-files-found: error
+          retention-days: 14
