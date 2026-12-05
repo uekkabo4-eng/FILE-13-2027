@@ -1,38 +1,108 @@
-[preset.0]
+name: FILE-13-2027 Android APK
 
-name="Android"
-platform="Android"
-runnable=true
-advanced_options=false
-dedicated_server=false
-custom_features=""
-export_filter="all_resources"
-include_filter=""
-exclude_filter=""
-export_path="build/FILE-13.apk"
-patches=PackedStringArray()
-encryption_include_filters=""
-encryption_exclude_filters=""
-seed=0
-encrypt_pck=false
-encrypt_directory=false
-script_export_mode=2
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
 
-[preset.0.options]
+permissions:
+  contents: read
 
-custom_template/debug=""
-custom_template/release=""
-gradle_build/use_gradle_build=false
-gradle_build/export_format=0
-architectures/armeabi-v7a=false
-architectures/arm64-v8a=true
-architectures/x86=false
-architectures/x86_64=false
-version/code=1
-version/name="1.0.0"
-package/unique_name="com.file13.game"
-package/name="FILE 13 - Part One"
-package/signed=true
-keystore/debug="build/debug.keystore"
-keystore/debug_user="androiddebugkey"
-keystore/debug_password="android"
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check and extract source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="FILE-13-2027-FIXED.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE is missing from the repository root."
+            ls -la
+            exit 1
+          fi
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+          PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: project.godot was not found inside $ZIP_FILE"
+            find extracted -maxdepth 3 -type f | head -100
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Godot project at: $PROJECT_DIR"
+
+      - name: Verify Godot project
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot --version
+          godot --headless --editor --path "$PROJECT_DIR" --quit
+
+      - name: Configure Android export preset when missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if [ ! -f export_presets.cfg ]; then
+            cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/FILE-13-2027.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          gradle_build/export_format=0
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0.0"
+          package/unique_name="com.file13.game"
+          package/name="FILE 13 - Part One"
+          package/signed=true
+          EOF
+          fi
+          mkdir -p build
+
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          godot --headless --verbose --path . --export-debug "Android" build/FILE-13-2027.apk
+          test -s build/FILE-13-2027.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FILE-13-2027-APK
+          path: ${{ env.PROJECT_DIR }}/build/FILE-13-2027.apk
+          if-no-files-found: error
+          retention-days: 14
+          
