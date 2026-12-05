@@ -16,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Get source code
+      - name: Download source code
         uses: actions/checkout@v4
 
-      - name: Install Java
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,59 +28,57 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          packages: 'platform-tools'
 
-      - name: Find Android project
+      - name: Extract Android source
         shell: bash
         run: |
           mkdir -p extracted
 
-          if ! find . -name gradlew -type f | grep -q .; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1)
+          ZIP_FILE=$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1)
 
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Extracting source ZIP..."
-              unzip -q "$ZIP_FILE" -d extracted
-            fi
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" -d extracted
           fi
 
+      - name: Find Android project
+        shell: bash
+        run: |
           GRADLEW=$(find . -type f -name gradlew \
             -not -path './.git/*' | head -n 1)
 
           if [ -z "$GRADLEW" ]; then
-            echo "ERROR: Gradle wrapper not found."
-            echo "Check the Android source ZIP."
+            echo "ERROR: gradlew not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$GRADLEW")
+
           echo "ANDROID_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
           chmod +x "$GRADLEW"
 
-          echo "Android project found: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
 
       - name: Build APK
         shell: bash
         run: |
           cd "$ANDROID_PROJECT_DIR"
-          ./gradlew --no-daemon --stacktrace assembleDebug
+          ./gradlew --no-daemon assembleDebug
 
-      - name: Check APK
+      - name: Verify APK
         shell: bash
         run: |
-          find . -type f -name '*.apk' \
-            -path '*/build/outputs/apk/*' \
-            -print
+          APK=$(find "$ANDROID_PROJECT_DIR" \
+            -type f -name '*.apk' | head -n 1)
 
-          if ! find . -type f -name '*.apk' \
-            -path '*/build/outputs/apk/*' | grep -q .; then
-            echo "ERROR: APK was not generated."
+          if [ -z "$APK" ]; then
+            echo "APK was not generated"
             exit 1
           fi
+
+          echo "APK generated: $APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
