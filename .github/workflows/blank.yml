@@ -1,5 +1,5 @@
 
-name: Build Android APK
+name: Build APK
 
 on:
   push:
@@ -12,14 +12,14 @@ permissions:
 
 jobs:
   build:
-    name: Build FILE 13 APK
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Get source code
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -27,142 +27,66 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      - name: Install Android SDK components
-        run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;23.2.8568313" \
-            "cmake;3.10.2.4988404"
-
-      - name: Install required tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y wget unzip
-
-      - name: Download Godot 4.3
-        run: |
-          wget -q \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip \
-            -O godot.zip
-
-          unzip -q godot.zip -d godot-bin
-
-          chmod +x godot-bin/Godot_v4.3-stable_linux.x86_64
-
-          echo "$GITHUB_WORKSPACE/godot-bin" >> "$GITHUB_PATH"
-
-      - name: Install Godot Android Export Templates
-        run: |
-          wget -q \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
-            -O templates.tpz
-
-          mkdir -p /tmp/godot-templates
-
-          unzip -q templates.tpz -d /tmp/godot-templates
-
-          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
-
-          mkdir -p "$TEMPLATE_DIR"
-
-          cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR/"
-
-          test -s "$TEMPLATE_DIR/android_debug.apk"
-          test -s "$TEMPLATE_DIR/android_release.apk"
-
-      - name: Extract Godot project
+      - name: Find Android project
+        shell: bash
         run: |
           mkdir -p extracted
 
-          unzip -q FILE-13-2027-Source.zip -d extracted
+          if ! find . -name gradlew -type f | grep -q .; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1)
 
-          PROJECT_FILE=$(find extracted -name project.godot -print -quit)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting source ZIP..."
+              unzip -q "$ZIP_FILE" -d extracted
+            fi
+          fi
 
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.godot not found"
+          GRADLEW=$(find . -type f -name gradlew \
+            -not -path './.git/*' | head -n 1)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: Gradle wrapper not found."
+            echo "Check the Android source ZIP."
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          PROJECT_DIR=$(dirname "$GRADLEW")
+          echo "ANDROID_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          chmod +x "$GRADLEW"
 
-          mkdir -p "$PROJECT_DIR/build"
+          echo "Android project found: $PROJECT_DIR"
 
-      - name: Configure Android Export Preset
+      - name: Build APK
+        shell: bash
         run: |
-          cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
-          [preset.0]
-          name="Android"
-          platform="Android"
-          runnable=true
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
-          export_path="build/FILE-13.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
+          cd "$ANDROID_PROJECT_DIR"
+          ./gradlew --no-daemon --stacktrace assembleDebug
 
-          [preset.0.options]
-          custom_template/debug=""
-          custom_template/release=""
-          gradle_build/use_gradle_build=false
-          architectures/armeabi-v7a=false
-          architectures/arm64-v8a=true
-          architectures/x86=false
-          architectures/x86_64=false
-          version/code=1
-          version/name="1.0"
-          package/unique_name="com.uekkabo.file13"
-          package/name="FILE 13"
-          EOF
-
-      - name: Configure Godot Android Settings
+      - name: Check APK
+        shell: bash
         run: |
-          mkdir -p "$HOME/.config/godot"
+          find . -type f -name '*.apk' \
+            -path '*/build/outputs/apk/*' \
+            -print
 
-          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          EOF
-
-      - name: Import Godot Project
-        run: |
-          godot --headless \
-            --editor \
-            --path "$PROJECT_DIR" \
-            --import
-
-      - name: Validate Godot Project
-        run: |
-          test -f "$PROJECT_DIR/project.godot"
-          test -f "$PROJECT_DIR/scenes/main.tscn"
-          test -d "$PROJECT_DIR/build"
-
-      - name: Export Android APK
-        run: |
-          godot --headless \
-            --path "$PROJECT_DIR" \
-            --export-debug "Android" \
-            "$PROJECT_DIR/build/FILE-13.apk"
-
-          test -s "$PROJECT_DIR/build/FILE-13.apk"
+          if ! find . -type f -name '*.apk' \
+            -path '*/build/outputs/apk/*' | grep -q .; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: FILE-13-Android-APK
-          path: extracted/**/build/FILE-13.apk
+          name: FILE-13-2027-APK
+          path: '**/build/outputs/apk/**/*.apk'
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
           
