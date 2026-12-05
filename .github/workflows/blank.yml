@@ -1,30 +1,103 @@
 
-      - name: Download Godot export templates
+name: FILE-13-2027 Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    container:
+      image: barichello/godot-ci:4.3
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install download utilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y curl ca-certificates unzip
+
+      - name: Extract game project
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          unzip -q FILE-13-2027-Source.zip -d extracted
+
+          PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "::error::project.godot was not found"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          godot --version
+
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
 
-          apt-get update
-          apt-get install -y curl ca-certificates unzip
+          SDKMANAGER="$(find / -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          SDK_ROOT="$(cd "$(dirname "$SDKMANAGER")/../../.." && pwd)"
+
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-33" \
+            "build-tools;33.0.2"
+
+          test -d "$SDK_ROOT/platforms/android-33"
+          test -d "$SDK_ROOT/build-tools/33.0.2"
+
+      - name: Download Godot Android export templates
+        shell: bash
+        run: |
+          set -euo pipefail
 
           mkdir -p /tmp/godot-templates
 
-          curl -fL --retry 3 \
+          curl -fL --retry 3 --retry-delay 2 \
             "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" \
             -o /tmp/godot-templates/templates.tpz
 
           unzip -q /tmp/godot-templates/templates.tpz \
             -d /tmp/godot-templates
 
-          TEMPLATE_SOURCE=$(find /tmp/godot-templates \
-            -type f -name android_debug.apk -print -quit)
+          TEMPLATE_SOURCE="$(find /tmp/godot-templates -type f -name android_debug.apk -print -quit)"
 
           if [ -z "$TEMPLATE_SOURCE" ]; then
             echo "::error::Android templates not found"
             exit 1
           fi
 
-          TEMPLATE_SOURCE_DIR=$(dirname "$TEMPLATE_SOURCE")
+          TEMPLATE_SOURCE_DIR="$(dirname "$TEMPLATE_SOURCE")"
 
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
 
@@ -34,4 +107,101 @@
 
           test -s "$TEMPLATE_DIR/android_debug.apk"
           test -s "$TEMPLATE_DIR/android_release.apk"
+
+      - name: Configure Godot Android settings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+
+          KEYSTORE="$HOME/debug.keystore"
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          mkdir -p "$HOME/.config/godot"
+
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$KEYSTORE"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Create Android export preset
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$PROJECT_DIR/build"
+
+          cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/FILE-13-2027.apk"
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          package/unique_name="org.godotengine.file13"
+          package/name="FILE 13"
+          package/signed=true
+          EOF
+
+      - name: Import Godot project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          godot --headless --editor \
+            --path "$PROJECT_DIR" \
+            --quit
+
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          godot --headless --verbose \
+            --path "$PROJECT_DIR" \
+            --export-debug "Android" \
+            "$PROJECT_DIR/build/FILE-13-2027.apk"
+
+          test -s "$PROJECT_DIR/build/FILE-13-2027.apk"
+
+          echo "APK BUILD SUCCESSFUL"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FILE-13-2027-APK
+          path: ${{ steps.extract.outputs.project_dir }}/build/FILE-13-2027.apk
+          if-no-files-found: error
+          retention-days: 14
           
