@@ -22,18 +22,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install download utilities
+      - name: Install required utilities
         shell: bash
         run: |
           set -euo pipefail
           apt-get update
-          apt-get install -y curl ca-certificates unzip
+          apt-get install -y curl ca-certificates unzip python3 openjdk-17-jdk
 
       - name: Extract game project
         id: extract
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p extracted
 
           unzip -q FILE-13-2027-Source.zip -d extracted
@@ -41,7 +42,7 @@ jobs:
           PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "::error::project.godot was not found"
+            echo "::error::project.godot not found"
             exit 1
           fi
 
@@ -50,9 +51,11 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
+          echo "Project found: $PROJECT_DIR"
+
           godot --version
 
-      - name: Install Android SDK components
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -60,7 +63,7 @@ jobs:
           SDKMANAGER="$(find / -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager not found"
+            echo "::error::Android sdkmanager not found"
             exit 1
           fi
 
@@ -74,19 +77,23 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
             "platforms;android-34" \
-            "build-tools;34.0.0"
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest"
 
+          test -x "$SDK_ROOT/platform-tools/adb"
           test -d "$SDK_ROOT/platforms/android-34"
           test -d "$SDK_ROOT/build-tools/34.0.0"
 
-      - name: Download Godot Android export templates
+          echo "Android SDK installation verified"
+
+      - name: Install Godot Android templates
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p /tmp/godot-templates
 
-          curl -fL --retry 3 --retry-delay 2 \
+          curl -fL --retry 3 \
             "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" \
             -o /tmp/godot-templates/templates.tpz
 
@@ -96,7 +103,7 @@ jobs:
           TEMPLATE_SOURCE="$(find /tmp/godot-templates -type f -name android_debug.apk -print -quit)"
 
           if [ -z "$TEMPLATE_SOURCE" ]; then
-            echo "::error::Android templates not found"
+            echo "::error::Android debug template not found"
             exit 1
           fi
 
@@ -111,37 +118,72 @@ jobs:
           test -s "$TEMPLATE_DIR/android_debug.apk"
           test -s "$TEMPLATE_DIR/android_release.apk"
 
-      - name: Configure Godot Android settings
+          echo "Godot Android templates installed"
+
+      - name: Configure Java and Android in Godot
         shell: bash
         run: |
           set -euo pipefail
 
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
-          KEYSTORE="$HOME/debug.keystore"
-
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
 
           mkdir -p "$HOME/.config/godot"
 
-          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
           export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$KEYSTORE"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
           EOF
+
+          java -version
+          javac -version
+
+          echo "Godot Android settings configured"
+
+      - name: Configure project for Android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - "$PROJECT_DIR/project.godot" <<'PY'
+          import sys
+          import re
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          content = path.read_text()
+
+          section = "[rendering]"
+          setting = "textures/vram_compression/import_etc2_astc=true"
+
+          if section not in content:
+              content += "\n[rendering]\n" + setting + "\n"
+          elif re.search(
+              r"(?m)^textures/vram_compression/import_etc2_astc=",
+              content
+          ):
+              content = re.sub(
+                  r"(?m)^textures/vram_compression/import_etc2_astc=.*$",
+                  setting,
+                  content
+              )
+          else:
+              content = content.replace(
+                  section,
+                  section + "\n" + setting,
+                  1
+              )
+
+          path.write_text(content)
+
+          print("Android texture compression enabled")
+          PY
+
+          rm -rf "$PROJECT_DIR/.godot"
 
       - name: Create Android export preset
         shell: bash
@@ -177,6 +219,27 @@ jobs:
           package/signed=true
           EOF
 
+          echo "Android export preset created"
+
+      - name: Generate debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          keytool -genkeypair -v \
+            -keystore "$HOME/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/debug.keystore" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android" >> "$GITHUB_ENV"
+
       - name: Import Godot project
         shell: bash
         run: |
@@ -184,27 +247,54 @@ jobs:
 
           godot --headless --editor \
             --path "$PROJECT_DIR" \
+            --verbose \
             --quit
+
+          echo "Project import completed"
+
+      - name: Verify Android export configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking Android SDK..."
+          test -d "$ANDROID_SDK_ROOT/platforms/android-34"
+
+          echo "Checking Build Tools..."
+          test -d "$ANDROID_SDK_ROOT/build-tools/34.0.0"
+
+          echo "Checking export templates..."
+          test -s "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
+
+          echo "Checking Java..."
+          test -x "$JAVA_HOME/bin/java"
+
+          echo "All pre-export checks passed"
 
       - name: Export Android APK
         shell: bash
         run: |
           set -euo pipefail
 
+          mkdir -p "$PROJECT_DIR/build"
+
           godot --headless --verbose \
             --path "$PROJECT_DIR" \
             --export-debug "Android" \
-            "$PROJECT_DIR/build/FILE-13-2027.apk"
+            "$PROJECT_DIR/build/FILE-13-2027.apk" \
+            2>&1 | tee "$PROJECT_DIR/build/export.log"
 
           test -s "$PROJECT_DIR/build/FILE-13-2027.apk"
 
           echo "APK BUILD SUCCESSFUL"
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: FILE-13-2027-APK
-          path: ${{ steps.extract.outputs.project_dir }}/build/FILE-13-2027.apk
+          path: |
+            ${{ steps.extract.outputs.project_dir }}/build/FILE-13-2027.apk
+            ${{ steps.extract.outputs.project_dir }}/build/export.log
           if-no-files-found: error
           retention-days: 14
           
